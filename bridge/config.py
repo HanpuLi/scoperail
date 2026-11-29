@@ -50,7 +50,7 @@ DEFAULTS = {
     "login_lockout_seconds": 900,
     "login_global_max_attempts": 20,      # failures from ALL IPs within the lockout window -> everyone locked
     "refresh_retry_idempotency_seconds": 30, # duplicate rotation returns the same in-memory successor during this window
-    "refresh_reuse_grace_seconds": 600,   # stale retry is rejected; replay after this also revokes the whole family
+    "refresh_reuse_grace_seconds": 30,    # replay inside this is rejected only; after it, see refresh_reuse_policy
     # What a replay older than the grace window does: "revoke_family" (RFC 9700; the whole family must sign in again) or
     # "reject" (reject and audit only, for clients whose stale workers replay old tokens; a thief who used a stolen
     # token first then keeps that family until it expires).

@@ -47,8 +47,8 @@ Shared managed browser, phone hand-off for sign-ins, and an opt-in browser-only 
   conversation once before being recorded as a failure. Job output readers now record whether each stream reached EOF,
   separately from the process exit status.
 - OAuth refresh rotation is serialized and a duplicate inside the idempotency window gets the same successor. A
-  rotated token replayed within `refresh_reuse_grace_seconds` is rejected without touching the live family; a later
-  replay still revokes the whole family by default, as in 0.2.2. New `refresh_reuse_policy: "reject"` never revokes,
+  rotated token replayed within `refresh_reuse_grace_seconds` (default 30, unchanged) is rejected without touching the
+  live family; a later replay still revokes the whole family by default, as in 0.2.2. New `refresh_reuse_policy: "reject"` never revokes,
   for clients whose stale workers replay old tokens long after rotation; its cost is that a thief who used a stolen
   token first keeps that family until it expires (see SECURITY.md). `token_resource_aliases` accepts old resource URLs
   during a migration. `/token` responses log their status and OAuth error fields (never request bodies,

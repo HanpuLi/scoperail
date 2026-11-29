@@ -85,8 +85,8 @@ class RefreshReuse(unittest.TestCase):
         t1 = self.p._issue("c-test", "user", [auth.SCOPE], self.p.resource_url, family="fam-delay")
         t2 = self._rotate(t1.refresh_token)
         self.p._refresh_retry_cache.clear()
+        self.p.cfg = {**self.p.cfg, "refresh_reuse_grace_seconds": 600}   # a deployment that widened the window for its client
         db.q("UPDATE tokens SET revoked_at=? WHERE token_hash=?", time.time() - 393, auth._h(t1.refresh_token))
-        self.assertGreater(CFG["refresh_reuse_grace_seconds"], 393)
         self.assertIsNone(asyncio.run(self.p.load_refresh_token(CLIENT, t1.refresh_token)))
         self.assertIsNotNone(asyncio.run(self.p.load_access_token(t2.access_token)))
         self.assertIsNotNone(asyncio.run(self.p.load_refresh_token(CLIENT, t2.refresh_token)))
