@@ -24,9 +24,11 @@ def _bootstrap_workspace() -> None:
 
 def main() -> None:
     _bootstrap_workspace()
-    from . import server as server_module
+    from . import browser, server as server_module
 
+    browser.CLIENT_MODE = True
     server_module.LOCAL_STDIO = True
+    server_module.configure_for_stdio()
     server_module.server.run("stdio")
 
 

@@ -64,33 +64,115 @@ class RefreshReuse(unittest.TestCase):
         self.assertIsNotNone(rt)
         return asyncio.run(self.p.exchange_refresh_token(CLIENT, rt, rt.scopes))
 
-    def test_replay_within_grace_is_rejected_but_family_survives(self):
-        t1 = self.p._issue("c-test", "cait", [auth.SCOPE], self.p.resource_url, family="fam1")
-        t2 = self._rotate(t1.refresh_token)
-        self.assertIsNone(asyncio.run(self.p.load_refresh_token(CLIENT, t1.refresh_token)))       # old one is dead
-        self.assertIsNotNone(asyncio.run(self.p.load_access_token(t2.access_token)))               # new pair still fine
+    def test_immediate_retry_is_idempotent_and_family_survives(self):
+        t1 = self.p._issue("c-test", "user", [auth.SCOPE], self.p.resource_url, family="fam1")
+        rt1 = asyncio.run(self.p.load_refresh_token(CLIENT, t1.refresh_token))
+        rt2 = asyncio.run(self.p.load_refresh_token(CLIENT, t1.refresh_token))
+        self.assertIsNotNone(rt1)
+        self.assertIsNotNone(rt2)
+        t2 = asyncio.run(self.p.exchange_refresh_token(CLIENT, rt1, rt1.scopes))
+        retry = asyncio.run(self.p.exchange_refresh_token(CLIENT, rt2, rt2.scopes))
+        self.assertEqual(retry.access_token, t2.access_token)
+        self.assertEqual(retry.refresh_token, t2.refresh_token)
+        replay = asyncio.run(self.p.load_refresh_token(CLIENT, t1.refresh_token))
+        self.assertIsNotNone(replay)
+        retry2 = asyncio.run(self.p.exchange_refresh_token(CLIENT, replay, replay.scopes))
+        self.assertEqual(retry2.refresh_token, t2.refresh_token)
+        self.assertIsNotNone(asyncio.run(self.p.load_access_token(t2.access_token)))
         self.assertIsNotNone(asyncio.run(self.p.load_refresh_token(CLIENT, t2.refresh_token)))
 
-    def test_replay_after_grace_revokes_whole_family(self):
-        t1 = self.p._issue("c-test", "cait", [auth.SCOPE], self.p.resource_url, family="fam2")
+    def test_delayed_chatgpt_retry_inside_grace_is_rejected_without_family_kill(self):
+        t1 = self.p._issue("c-test", "user", [auth.SCOPE], self.p.resource_url, family="fam-delay")
         t2 = self._rotate(t1.refresh_token)
-        db.q("UPDATE tokens SET revoked_at=? WHERE token_hash=?", time.time() - CFG["refresh_reuse_grace_seconds"] - 1, auth._h(t1.refresh_token))
-        self.assertIsNone(asyncio.run(self.p.load_refresh_token(CLIENT, t1.refresh_token)))       # replay
-        self.assertIsNone(asyncio.run(self.p.load_access_token(t2.access_token)), "thief's replay must kill the live pair")
+        self.p._refresh_retry_cache.clear()
+        self.p.cfg = {**self.p.cfg, "refresh_reuse_grace_seconds": 600}   # a deployment that widened the window for its client
+        db.q("UPDATE tokens SET revoked_at=? WHERE token_hash=?", time.time() - 393, auth._h(t1.refresh_token))
+        self.assertIsNone(asyncio.run(self.p.load_refresh_token(CLIENT, t1.refresh_token)))
+        self.assertIsNotNone(asyncio.run(self.p.load_access_token(t2.access_token)))
+        self.assertIsNotNone(asyncio.run(self.p.load_refresh_token(CLIENT, t2.refresh_token)))
+
+    def test_replay_after_grace_revokes_family_by_default(self):
+        self.assertEqual(CFG.get("refresh_reuse_policy", "revoke_family"), "revoke_family")
+        t1 = self.p._issue("c-test", "user", [auth.SCOPE], self.p.resource_url, family="fam2d")
+        t2 = self._rotate(t1.refresh_token)
+        self.p._refresh_retry_cache.clear()
+        db.q("UPDATE tokens SET revoked_at=? WHERE token_hash=?",
+             time.time() - CFG["refresh_reuse_grace_seconds"] - 1, auth._h(t1.refresh_token))
+        self.assertIsNone(asyncio.run(self.p.load_refresh_token(CLIENT, t1.refresh_token)))
+        self.assertIsNone(asyncio.run(self.p.load_access_token(t2.access_token)))               # the whole family is gone
         self.assertIsNone(asyncio.run(self.p.load_refresh_token(CLIENT, t2.refresh_token)))
-        self.assertTrue(db.one("SELECT 1 FROM audit WHERE tool='oauth.refresh_reuse'"))
+        row = db.one("SELECT summary FROM audit WHERE tool='oauth.refresh_reuse' AND summary LIKE '%family revoked%family=fam2d%'")
+        self.assertIsNotNone(row)
+
+    def test_replay_after_grace_is_rejected_without_family_kill_under_reject_policy(self):
+        self.p.cfg = {**self.p.cfg, "refresh_reuse_policy": "reject"}
+        t1 = self.p._issue("c-test", "user", [auth.SCOPE], self.p.resource_url, family="fam2")
+        t2 = self._rotate(t1.refresh_token)
+        self.p._refresh_retry_cache.clear()  # simulate a stale/distributed client retry well after rotation
+        db.q("UPDATE tokens SET revoked_at=? WHERE token_hash=?",
+             time.time() - CFG["refresh_reuse_grace_seconds"] - 1, auth._h(t1.refresh_token))
+        self.assertIsNone(asyncio.run(self.p.load_refresh_token(CLIENT, t1.refresh_token)))       # stale token stays dead
+        self.assertIsNotNone(asyncio.run(self.p.load_access_token(t2.access_token)))              # live successor survives
+        self.assertIsNotNone(asyncio.run(self.p.load_refresh_token(CLIENT, t2.refresh_token)))
+        row = db.one("SELECT summary FROM audit WHERE tool='oauth.refresh_reuse' ORDER BY id DESC LIMIT 1")
+        self.assertIsNotNone(row)
+        self.assertIn("without family revocation", row["summary"])
 
     def test_legacy_rows_without_revoked_at_are_left_alone(self):
-        t1 = self.p._issue("c-test", "cait", [auth.SCOPE], self.p.resource_url, family="fam3")
+        t1 = self.p._issue("c-test", "user", [auth.SCOPE], self.p.resource_url, family="fam3")
         t2 = self._rotate(t1.refresh_token)
+        self.p._refresh_retry_cache.clear()
         db.q("UPDATE tokens SET revoked_at=NULL WHERE token_hash=?", auth._h(t1.refresh_token))
         self.assertIsNone(asyncio.run(self.p.load_refresh_token(CLIENT, t1.refresh_token)))
         self.assertIsNotNone(asyncio.run(self.p.load_access_token(t2.access_token)))
 
     def test_revoke_all_sets_revoked_at(self):
-        self.p._issue("c-test", "cait", [auth.SCOPE], self.p.resource_url, family="fam4")
+        self.p._issue("c-test", "user", [auth.SCOPE], self.p.resource_url, family="fam4")
         auth.revoke_all_tokens()
         self.assertEqual(db.one("SELECT COUNT(*) c FROM tokens WHERE revoked=0 OR revoked_at IS NULL")["c"], 0)
+
+    def test_resource_alias_migrates_old_audience_without_accepting_unknown(self):
+        old_resource = "https://old.example/mcp"
+        self.p.resource_aliases = {old_resource}
+        t1 = self.p._issue("c-test", "user", [auth.SCOPE], old_resource, family="fam-alias")
+        access = asyncio.run(self.p.load_access_token(t1.access_token))
+        refresh = asyncio.run(self.p.load_refresh_token(CLIENT, t1.refresh_token))
+        self.assertIsNotNone(access)
+        self.assertIsNotNone(refresh)
+        self.assertEqual(access.resource, self.p.resource_url)
+        self.assertEqual(refresh.resource, self.p.resource_url)
+
+        t2 = self.p._issue("c-test", "user", [auth.SCOPE], "https://unknown.example/mcp", family="fam-unknown")
+        self.assertIsNone(asyncio.run(self.p.load_access_token(t2.access_token)))
+        self.assertIsNone(asyncio.run(self.p.load_refresh_token(CLIENT, t2.refresh_token)))
+
+    def test_separate_service_can_refuse_configured_aliases(self):
+        old_resource = "https://old.example/mcp"
+        cfg = {**self.p.cfg, "token_resource_aliases": [old_resource]}
+        real_load_config = auth.load_config
+        auth.load_config = lambda: cfg
+        try:
+            scoperail = auth.BridgeAuthProvider("https://new.example")
+            reader = auth.BridgeAuthProvider("https://new.example/other-service", "/mcp", resource_aliases=())
+        finally:
+            auth.load_config = real_load_config
+        old = scoperail._issue("c-test", "user", [auth.SCOPE], old_resource, family="fam-old")
+        own = reader._issue("c-test", "user", [auth.SCOPE], reader.resource_url, family="fam-reader")
+        self.assertIsNotNone(asyncio.run(scoperail.load_access_token(old.access_token)))
+        self.assertIsNone(asyncio.run(reader.load_access_token(old.access_token)))
+        self.assertIsNone(asyncio.run(reader.load_refresh_token(CLIENT, old.refresh_token)))
+        self.assertIsNotNone(asyncio.run(reader.load_access_token(own.access_token)))
+        self.assertIsNone(asyncio.run(scoperail.load_access_token(own.access_token)))
+
+    def test_wrong_client_cannot_trigger_replay_family_kill(self):
+        t1 = self.p._issue("c-test", "user", [auth.SCOPE], self.p.resource_url, family="fam-client-bind")
+        t2 = self._rotate(t1.refresh_token)
+        self.p._refresh_retry_cache.clear()
+        db.q("UPDATE tokens SET revoked_at=? WHERE token_hash=?",
+             time.time() - CFG["refresh_reuse_grace_seconds"] - 1, auth._h(t1.refresh_token))
+        other = OAuthClientInformationFull(client_id="c-other", redirect_uris=[AnyHttpUrl("http://localhost:10/cb")])
+        self.assertIsNone(asyncio.run(self.p.load_refresh_token(other, t1.refresh_token)))
+        self.assertIsNotNone(asyncio.run(self.p.load_access_token(t2.access_token)))
 
 
 class Prune(unittest.TestCase):

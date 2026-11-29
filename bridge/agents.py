@@ -294,6 +294,26 @@ async def _guard(run_id: str, message: str, followup: bool = False, timeout: int
     try:
         await asyncio.wait_for(_run(run_id, message, followup), timeout=timeout)
     except asyncio.TimeoutError:
+        # A timeout can land after ChatGPT has committed the final assistant
+        # turn but before our polling loop has fetched it. Reconcile the
+        # authoritative backend conversation once before recording failure.
+        # Never infer completion from a DOM preview or an output file.
+        latest = _row(run_id)
+        entry = browser._pages.get(latest["page_id"]) if latest["page_id"] else None
+        if latest["conv_id"] and entry:
+            try:
+                conv = await _conversation(entry["page"], latest["conv_id"])
+                if conv.get("status") == 200:
+                    users = [i for i, m in enumerate(conv["msgs"]) if m["role"] == "user"]
+                    d = _digest(conv, users[-1] if users else -1)
+                    if d["final_end_turn"] and d["final_status"] == "finished_successfully":
+                        _persist_result(run_id, conv, d)
+                        assessment = d["outcome"]
+                        _meta_update(run_id, timeout_reconciled=True)
+                        _finish(run_id, assessment["status"], assessment["error_code"], assessment["error"])
+                        return
+            except Exception as e:
+                _meta_update(run_id, timeout_reconcile_error=f"{type(e).__name__}: {str(e)[:200]}")
         _finish(run_id, "failed", "timeout", f"sub-agent did not finish within {timeout}s; tab left open (page_id) — agent_cancel closes it")
     except asyncio.CancelledError:
         pass  # cancel() already recorded the state
@@ -375,7 +395,7 @@ async def _page_for(run_id: str, workspace_id: str, url: str):
     if e and not e["page"].is_closed():
         await e["page"].goto(url, wait_until="domcontentloaded", timeout=45000)
         return r["page_id"], e["page"]
-    d = await browser.open_page(workspace_id, url, wait_until="domcontentloaded", timeout_ms=45000, init_script=_INIT_JS)
+    d = await browser.open_page_local(workspace_id, url, wait_until="domcontentloaded", timeout_ms=45000, init_script=_INIT_JS)
     _set(run_id, page_id=d["page_id"])
     return d["page_id"], browser._pages[d["page_id"]]["page"]
 

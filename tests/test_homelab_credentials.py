@@ -21,7 +21,7 @@ class HomeLabCredentialTests(unittest.TestCase):
         with patch.object(homelab, "_url", return_value="https://forgejo.example"), patch.object(
             homelab.subprocess, "run", return_value=completed
         ) as run:
-            self.assertEqual(homelab._forgejo_token(), "credential-value")
+            self.assertEqual(homelab._forgejo_auth(), ("basic", ("alice", "credential-value")))
 
         argv = run.call_args.args[0]
         env = run.call_args.kwargs["env"]

@@ -39,4 +39,24 @@ License: MIT
 
 Computer Use MCP informed the idea of returning a bounded, high-signal before/after Accessibility-state diff after desktop mutations. ScopeRail independently implements this over its own PyObjC AX tree, fingerprint refs, grants and observation model; no upstream source file is vendored.
 
+## Patchright
+
+Project: `Kaliiiiiiiiii-Vinyzu/patchright-python`
+License: Apache-2.0
+
+Installed as a runtime dependency (not vendored) and used as the default driver for the managed browser in place of Playwright; it shares Playwright's API.
+
+## CloakBrowser
+
+Project: `CloakHQ/CloakBrowser`
+License: MIT (wrapper code only)
+
+The idea of moving the pointer along curved paths with uneven speed, and typing with uneven gaps, came from CloakBrowser's `humanize` option. ScopeRail's `bridge/humanize.py` is an independent implementation; no CloakBrowser source and none of its separately licensed browser binary is used.
+
 See the upstream repositories for their complete license texts and notices.
+## codex-with-chatgpt
+
+Project: `XiaoDuoYa/codex-with-chatgpt`
+License: MIT
+
+`bridge/execution_review.py` adapts the output-separation design and selected sanitiser rules from its `src/execution/output.ts` and `src/execution/sanitize.ts`. The upstream MIT notice is reproduced in that module and in `LICENSES/codex-with-chatgpt-MIT.txt`; see docs/execution-review.md.

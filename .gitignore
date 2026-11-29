@@ -8,3 +8,9 @@ dist/
 .pytest_cache/
 .ruff_cache/
 .local/
+.wrangler/
+
+# Local leftovers
+*.bak
+archives/
+.build/

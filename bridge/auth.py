@@ -3,7 +3,7 @@ official MCP SDK's auth routes. User authentication is a local single-operator l
 `scoperailctl passphrase set` (scrypt-hashed under ~/.scoperail/secrets). Tokens are opaque and stored hashed.
 No third party can obtain a token without that passphrase; Funnel reachability alone never authenticates anyone."""
 from __future__ import annotations
-import base64, hashlib, hmac, html, json, os, secrets, time, urllib.parse
+import base64, hashlib, hmac, html, json, os, secrets, threading, time, urllib.parse
 from pathlib import Path
 from typing import Any
 from pydantic import AnyHttpUrl
@@ -50,10 +50,18 @@ def verify_passphrase(passphrase: str) -> str | None:
 
 # ---------- provider ----------
 class BridgeAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken, AccessToken]):
-    def __init__(self, public_url: str, mcp_path: str = "/mcp"):
+    def __init__(self, public_url: str, mcp_path: str = "/mcp", resource_aliases: list[str] | tuple[str, ...] | None = None):
         self.cfg = load_config()
         self.public_url = public_url.rstrip("/")
         self.resource_url = self.public_url + mcp_path
+        # The configured aliases are old URLs of ScopeRail itself. A separate service sharing this token database must pass
+        # resource_aliases=() so that a token issued for those URLs does not become valid on it.
+        aliases = self.cfg.get("token_resource_aliases", []) if resource_aliases is None else resource_aliases
+        self.resource_aliases = {str(x).rstrip("/") for x in aliases if x}
+        self._refresh_lock = threading.Lock()
+        # Short-lived in-memory replay cache for a refresh response whose client may retry after
+        # losing the HTTP response or racing another worker. Bearer values are never persisted.
+        self._refresh_retry_cache: dict[str, tuple[float, str, OAuthToken]] = {}
 
     # --- clients (Dynamic Client Registration, RFC 7591) ---
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
@@ -105,37 +113,87 @@ class BridgeAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Ref
         return self._issue(client.client_id, authorization_code.subject or self.cfg["user_subject"], authorization_code.scopes,
                            authorization_code.resource or self.resource_url, family=secrets.token_hex(8))
 
+    def _canonical_token_resource(self, resource: str | None) -> str | None:
+        if not resource:
+            return None
+        normalized = str(resource).rstrip("/")
+        if normalized == self.resource_url or normalized in self.resource_aliases:
+            return self.resource_url
+        return None
+
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str) -> RefreshToken | None:
-        r = db.one("SELECT * FROM tokens WHERE token_hash=? AND kind='refresh'", _h(refresh_token))
-        if not r:
+        token_hash = _h(refresh_token)
+        r = db.one("SELECT * FROM tokens WHERE token_hash=? AND kind='refresh'", token_hash)
+        if not r or r["client_id"] != client.client_id or (r["expires_at"] and r["expires_at"] < time.time()):
+            return None
+        resource = self._canonical_token_resource(r["resource"])
+        if resource is None:
             return None
         if r["revoked"]:
-            # OAuth 2.1 refresh-token rotation: a rotated token presented again means it leaked (or a retry lost the
-            # response). Outside a short grace window revoke the whole family so thief and legitimate client both
-            # have to log in again. Rows revoked before revoked_at existed (NULL) are left alone.
-            grace = self.cfg.get("refresh_reuse_grace_seconds", 30)
-            if r["family"] and r["revoked_at"] and time.time() - r["revoked_at"] >= grace:
-                db.q("UPDATE tokens SET revoked=1, revoked_at=COALESCE(revoked_at, ?) WHERE family=?", time.time(), r["family"])
-                db.audit("oauth.refresh_reuse", f"rotated refresh token replayed; family {r['family']} revoked client={r['client_id']}")
-            return None
-        if r["client_id"] != client.client_id or (r["expires_at"] and r["expires_at"] < time.time()):
+            now = time.time()
+            with self._refresh_lock:
+                cached = self._refresh_retry_cache.get(token_hash)
+                if cached and cached[0] > now and cached[1] == client.client_id:
+                    return RefreshToken(token=refresh_token, client_id=r["client_id"], scopes=json.loads(r["scopes"]),
+                                        expires_at=int(r["expires_at"]) if r["expires_at"] else None,
+                                        resource=resource, subject=r["subject"])
+                if cached and cached[0] <= now:
+                    self._refresh_retry_cache.pop(token_hash, None)
+            # A rotated refresh token came back. Inside the grace window it is a lost response or a racing worker:
+            # reject it and leave the live family alone. Later it may be a stolen token, so by default (RFC 9700)
+            # the whole family is revoked and both the thief and the legitimate client have to sign in again.
+            # refresh_reuse_policy "reject" never revokes: for clients whose stale workers replay old tokens long
+            # after rotation (seen with ChatGPT connectors), where revocation would cut the live connection. The
+            # price is that a thief who used a stolen token first keeps that family until it expires.
+            if r["family"] and r["revoked_at"]:
+                age = max(0.0, now - r["revoked_at"])
+                policy = self.cfg.get("refresh_reuse_policy", "revoke_family")
+                if policy != "reject" and age >= self.cfg["refresh_reuse_grace_seconds"]:
+                    db.q("UPDATE tokens SET revoked=1, revoked_at=COALESCE(revoked_at, ?) WHERE family=?", now, r["family"])
+                    db.audit("oauth.refresh_reuse",
+                             f"rotated refresh token replayed; family revoked "
+                             f"family={r['family']} client={r['client_id']} age_s={age:.1f}")
+                else:
+                    db.audit("oauth.refresh_reuse",
+                             f"rotated refresh token replayed; rejected without family revocation "
+                             f"family={r['family']} client={r['client_id']} age_s={age:.1f} policy={policy}")
             return None
         return RefreshToken(token=refresh_token, client_id=r["client_id"], scopes=json.loads(r["scopes"]),
-                            expires_at=int(r["expires_at"]) if r["expires_at"] else None, resource=r["resource"], subject=r["subject"])
+                            expires_at=int(r["expires_at"]) if r["expires_at"] else None, resource=resource, subject=r["subject"])
 
     async def exchange_refresh_token(self, client: OAuthClientInformationFull, refresh_token: RefreshToken, scopes: list[str]) -> OAuthToken:
-        r = db.one("SELECT family FROM tokens WHERE token_hash=?", _h(refresh_token.token))
-        family = r["family"] if r else secrets.token_hex(8)
-        db.q("UPDATE tokens SET revoked=1, revoked_at=? WHERE token_hash=?", time.time(), _h(refresh_token.token))  # rotation
-        return self._issue(client.client_id, refresh_token.subject or self.cfg["user_subject"], scopes or refresh_token.scopes,
-                           refresh_token.resource or self.resource_url, family=family)
+        token_hash = _h(refresh_token.token)
+        now = time.time()
+        with self._refresh_lock:
+            cached = self._refresh_retry_cache.get(token_hash)
+            if cached and cached[0] > now and cached[1] == client.client_id:
+                return cached[2]
+            if cached and cached[0] <= now:
+                self._refresh_retry_cache.pop(token_hash, None)
+
+            # Re-read under the lock. Two workers can both pass load_refresh_token before either rotates;
+            # only the first may mint a successor, and the second receives that same response from the cache.
+            r = db.one("SELECT family,revoked,client_id FROM tokens WHERE token_hash=? AND kind='refresh'", token_hash)
+            if not r or r["client_id"] != client.client_id or r["revoked"]:
+                raise TokenError("invalid_grant", "refresh token already used")
+            family = r["family"] or secrets.token_hex(8)
+            db.q("UPDATE tokens SET revoked=1, revoked_at=? WHERE token_hash=?", now, token_hash)
+            issued = self._issue(client.client_id, refresh_token.subject or self.cfg["user_subject"],
+                                 scopes or refresh_token.scopes, refresh_token.resource or self.resource_url,
+                                 family=family)
+            retry_seconds = self.cfg.get("refresh_retry_idempotency_seconds", 30)
+            self._refresh_retry_cache[token_hash] = (now + retry_seconds, client.client_id, issued)
+            return issued
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         r = db.one("SELECT * FROM tokens WHERE token_hash=? AND kind='access'", _h(token))
         if not r or r["revoked"] or (r["expires_at"] and r["expires_at"] < time.time()):
             return None
+        resource = self._canonical_token_resource(r["resource"])
+        if resource is None:
+            return None
         return AccessToken(token=token, client_id=r["client_id"], scopes=json.loads(r["scopes"]),
-                           expires_at=int(r["expires_at"]) if r["expires_at"] else None, resource=r["resource"], subject=r["subject"])
+                           expires_at=int(r["expires_at"]) if r["expires_at"] else None, resource=resource, subject=r["subject"])
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         r = db.one("SELECT family, kind FROM tokens WHERE token_hash=?", _h(token.token))

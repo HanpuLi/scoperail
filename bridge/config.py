@@ -49,15 +49,32 @@ DEFAULTS = {
     "login_max_attempts": 5,
     "login_lockout_seconds": 900,
     "login_global_max_attempts": 20,      # failures from ALL IPs within the lockout window -> everyone locked
-    "refresh_reuse_grace_seconds": 30,    # replay of a rotated refresh token after this -> whole family revoked
+    "refresh_retry_idempotency_seconds": 30, # duplicate rotation returns the same in-memory successor during this window
+    "refresh_reuse_grace_seconds": 30,    # replay inside this is rejected only; after it, see refresh_reuse_policy
+    # What a replay older than the grace window does: "revoke_family" (RFC 9700; the whole family must sign in again) or
+    # "reject" (reject and audit only, for clients whose stale workers replay old tokens; a thief who used a stolen
+    # token first then keeps that family until it expires).
+    "refresh_reuse_policy": "revoke_family",
+    "token_resource_aliases": [],         # exact old MCP resource URLs accepted during an explicit public-URL migration
     "user_subject": os.environ.get("SCOPERAIL_USER_SUBJECT", os.environ.get("CLB_USER_SUBJECT", os.environ.get("USER", "operator"))),
     # Managed-browser engine. Default: headless Chrome/Chromium with an empty profile.
     # Operators may explicitly point this at a compatible browser executable/profile clone.
     "browser_executable": None,
     "browser_headless": True,
+    # How the managed browser is driven (see browser.py): "patchright" (Playwright with the CDP Runtime/Console leaks
+    # closed; falls back to playwright if not installed) or "playwright". Real window size instead of Playwright's
+    # viewport emulation, and hand-like pointer/keyboard input, are on unless switched off here.
+    "browser_driver": "patchright",
+    "browser_real_viewport": True,
+    "browser_humanize": True,
     # Optional executable supervised as a child of the bridge process.  This is deliberately
     # unset in source; machine-specific activity integrations belong in local 0600 config.
     "activity_sidecar": None,
+    # Tool groups the local stdio entry point exposes (server.TOOL_GROUPS lists them all; "core" is always on).
+    # None = every tool with the general instructions (unchanged behaviour). A coding agent that has its own
+    # shell/file/git tools can use e.g. ["browser"] (or SCOPERAIL_TOOL_GROUPS=browser for one client) to get the
+    # browser-first surface instead. Unknown names are ignored with a warning. The HTTP server always serves every tool.
+    "stdio_tool_groups": None,
 }
 
 # Directories that sandboxed jobs may never read (in addition to the whole home directory,
