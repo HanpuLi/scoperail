@@ -88,7 +88,14 @@ def main() -> None:
     db.audit("server", f"start pid={os.getpid()} public={cfg['listen_port']} admin={cfg['admin_port']}")
 
     async def run():
-        await asyncio.gather(public.serve(), admin.serve())
+        from . import browser_broker, takeover
+        broker = asyncio.create_task(browser_broker.serve())
+        handover = asyncio.create_task(takeover.serve())   # same loop as the browser: Playwright objects belong to it
+        try:
+            await asyncio.gather(public.serve(), admin.serve())
+        finally:
+            broker.cancel()
+            handover.cancel()
 
     try:
         asyncio.run(run())

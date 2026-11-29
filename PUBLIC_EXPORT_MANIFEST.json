@@ -1,5 +1,7 @@
 {
-  "source_head": "f3b3c53156f931a5aa6acfb8f10e941f96edf280",
+  "source_head": "95b45d8cf0e168f5c5aa724d5138319e799684dc",
   "source_dirty": false,
+  "previous_export_source": "35ee2bd",
+  "method": "export(35ee2bd) -> export(source_head) delta, three-way merged onto the public tree; operator-only routes removed",
   "history_policy": "fresh-public-history; operational history intentionally excluded"
 }

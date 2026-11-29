@@ -44,7 +44,7 @@ cat > "$PLIST" <<PLIST
   <key>ThrottleInterval</key><integer>10</integer>
   <key>StandardOutPath</key><string>$STATE/logs/scoperail.out.log</string>
   <key>StandardErrorPath</key><string>$STATE/logs/scoperail.err.log</string>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>Interactive</string>
 </dict></plist>
 PLIST
 echo "wrote $PLIST"

@@ -2,6 +2,55 @@
 
 All notable public changes are recorded here. The project follows Semantic Versioning once a public release exists.
 
+## [0.3.0] - 2026-11-29
+
+Shared managed browser, phone hand-off for sign-ins, and an opt-in browser-only surface for coding agents.
+
+### Browser
+- The launchd service owns one managed browser and lends it to every other ScopeRail process (each stdio client) through
+  a token-protected unix-socket broker, so several sessions share one signed-in profile instead of starting their own.
+- `browser_takeover` / `browser_takeover_status`: hand a tab to the user's phone through a one-time, tailnet-only link
+  to sign in, scan a QR code or pass a CAPTCHA. Input goes straight to the tab, never through the client or the audit
+  log. Popups are followed; desktop-only pages are shown at desktop width. The page is English by default
+  (`takeover_language: "zh"` for Chinese). Setup is in docs/browser.md.
+- The managed browser is driven by patchright by default, so page scripts no longer see the CDP Runtime/Console
+  domains. `browser_driver: "playwright"` switches back.
+- Tabs show their real window instead of Playwright's viewport emulation (real screen size and devicePixelRatio).
+  Explicit sizes from `browser_set_viewport` and the takeover page go through a CDP override that can be undone;
+  `browser_set_viewport` with width/height 0 drops it.
+- `browser_act` clicks, hovers, short typing and wheel scrolls move like a hand (curved cursor path, held button,
+  uneven key gaps), except on the user's own network. `browser_humanize: false` switches it off.
+- Screenshots are taken in CSS pixels.
+
+### Signed-in profile safety
+- `scoperailctl browser clone-profile` / `use-comet` refuse to replace an existing managed profile without
+  `--overwrite`, and then move it to `backups/` instead of deleting it; `browser reset` moves it aside too. Both refuse
+  while the profile is in use.
+- With `browser_executable` configured, only that browser is launched (no fallback to another engine with the same
+  profile), and a client whose broker is unavailable gets `offline` instead of opening the profile itself.
+
+### Tool surface
+- Tools are grouped (`core`, `browser`, `schedule`, `exec`, `desktop`, `homelab`, `files`, `shells`, `git`, `state`,
+  `skills`, `agents`). A stdio client can ask for a subset with `SCOPERAIL_TOOL_GROUPS` or config `stdio_tool_groups`
+  and then gets browser-first instructions naming only tools it can call. Without either, stdio is unchanged: every
+  tool and the general instructions.
+
+### Execution, agents and auth
+- Long command output is kept out of the conversation by default: `exec_run` returns small output inline and large
+  output through `execution_output` (list/read); `execution_summary` reports process records only. Separation and
+  redaction rules are adapted from codex-with-chatgpt (MIT; see THIRD_PARTY_NOTICES.md).
+- A sub-agent run that times out just after ChatGPT finished its final turn is reconciled against the backend
+  conversation once before being recorded as a failure. Job output readers now record whether each stream reached EOF,
+  separately from the process exit status.
+- OAuth refresh rotation is serialized and a duplicate inside the idempotency window gets the same successor. **Security
+  trade-off:** a rotated refresh token replayed later (for example by a stale client worker) is rejected and audited but
+  no longer revokes the whole token family, because that cut live connections. `token_resource_aliases` accepts old
+  resource URLs during a migration. `/token` responses log their status and OAuth error fields (never request bodies,
+  codes, verifiers or token values).
+- Forgejo credentials from the Git credential helper are sent as HTTP Basic auth (a Git password is not an API token).
+- Hyphenated `scoperailctl` subcommands (for example `public-url`) work again, and the launchd template uses
+  `ProcessType Interactive`.
+
 ## [0.2.2] - 2026-09-19
 
 Workspace-policy, diagnostics and audit-export hardening.

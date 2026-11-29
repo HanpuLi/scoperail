@@ -43,8 +43,13 @@ def _url(name: str, *, required: bool = True) -> str | None:
     return None
 
 
-def _forgejo_token() -> str | None:
-    """Ask Git's configured credential helpers instead of parsing ~/.git-credentials."""
+def _forgejo_auth() -> tuple[str, object] | None:
+    """Ask Git's configured credential helpers instead of parsing ~/.git-credentials.
+
+    A Git credential is a login (username + password or personal access token used as
+    the password), so it is sent as HTTP Basic auth, not as an ``Authorization: token``
+    header: Forgejo rejects a password presented as an API token.
+    """
     url = _url("forgejo", required=False)
     if not url:
         return None
@@ -75,7 +80,13 @@ def _forgejo_token() -> str | None:
         for line in result.stdout.splitlines()
         if "=" in line
     )
-    return fields.get("password") or None
+    username, password = fields.get("username"), fields.get("password")
+    if not password:
+        return None
+    if not username:
+        # A helper that returns only a secret is treated as an API token.
+        return ("token", password)
+    return ("basic", (username, password))
 
 
 def _paperless_metadata() -> dict:
@@ -202,16 +213,19 @@ def forgejo_query(path: str, params: dict | None = None) -> dict:
     if not path.startswith("/api/v1/") or ".." in path:
         raise BridgeError("invalid_argument", "path must start with /api/v1/")
     base = _url("forgejo")
-    tok = _forgejo_token()
-    if not tok:
+    auth = _forgejo_auth()
+    if not auth:
         raise BridgeError("needs_user_action", "no Forgejo credential available through the configured Git credential helper")
     rid, t0 = uuid.uuid4().hex[:12], time.time()
     try:
+        headers = {"Accept": "application/json"}
+        request_auth = None
+        if auth[0] == "token":
+            headers["Authorization"] = f"token {auth[1]}"
+        else:
+            request_auth = auth[1]
         r = httpx.get(
-            base + path,
-            params=params,
-            headers={"Authorization": f"token {tok}", "Accept": "application/json"},
-            timeout=20,
+            base + path, params=params, auth=request_auth, headers=headers, timeout=20,
         )
     except httpx.HTTPError as e:
         return {
@@ -263,7 +277,7 @@ def status() -> dict:
         "forgejo": {
             "url": forgejo_url,
             "configured": bool(forgejo_url),
-            "credential_present": bool(_forgejo_token()) if forgejo_url else False,
+            "credential_present": bool(_forgejo_auth()) if forgejo_url else False,
             "credential_source": "Git credential helper" if forgejo_url else None,
         },
         "paperless": {

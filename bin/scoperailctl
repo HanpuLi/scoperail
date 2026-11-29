@@ -189,7 +189,54 @@ def cmd_public_url(a):
         print("restart required before OAuth metadata uses the new issuer/resource URL")
 
 
-def _clone_browser_profile(executable: Path, profile: Path):
+def _set_aside_profile(what: str) -> Path | None:
+    """Move the bridge-owned browser profile (or just its Default) into backups/ instead of deleting it: sites the user
+    signed in to directly in the managed browser (via browser_takeover) live only there."""
+    from bridge.config import BROWSER_PROFILE_DIR, BACKUP_DIR
+    src = BROWSER_PROFILE_DIR / "Default" if what == "Default" else BROWSER_PROFILE_DIR
+    if not src.exists():
+        return None
+    holder = _profile_in_use()
+    if holder:
+        # Moving the directory under a running browser leaves both copies half-written (it keeps writing through open handles).
+        if _active_service(os.getuid())[2].returncode == 0:
+            sys.exit(f"the managed browser (pid {holder}) is running on {BROWSER_PROFILE_DIR}. Run `scoperailctl stop` first, "
+                     "then this command again; it starts the service when it is done.")
+        sys.exit(f"the service is stopped, but pid {holder} still holds {BROWSER_PROFILE_DIR} (most likely a leftover browser "
+                 "window). Quit that browser, then run this command again.")
+    dest = BACKUP_DIR / f"browser-profile-{what.lower()}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    if dest.exists():
+        sys.exit(f"backup destination already exists: {dest}")
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dest))
+    if what == "Default" and (BROWSER_PROFILE_DIR / "Local State").exists():
+        shutil.copy2(BROWSER_PROFILE_DIR / "Local State", dest / "Local State")
+    return dest
+
+
+def _profile_in_use() -> int | None:
+    """Pid of a live browser holding the managed profile (Chromium's SingletonLock points at host-pid)."""
+    from bridge.config import BROWSER_PROFILE_DIR
+    try:
+        pid = os.readlink(BROWSER_PROFILE_DIR / "SingletonLock").rsplit("-", 1)[-1]
+    except OSError:
+        return None
+    if not pid.isdigit():
+        return None
+    out = subprocess.run(["ps", "-o", "command=", "-p", pid], capture_output=True, text=True, timeout=5).stdout
+    return int(pid) if str(BROWSER_PROFILE_DIR) in out else None
+
+
+def _restart_service() -> None:
+    """Kickstart the service if it is loaded; if it was stopped (as _set_aside_profile asks), start it again."""
+    _, _, r = _active_service(os.getuid())
+    if r.returncode == 0:
+        _kickstart_active()
+    else:
+        cmd_start(argparse.Namespace())
+
+
+def _clone_browser_profile(executable: Path, profile: Path, overwrite: bool = False):
     from bridge.config import BROWSER_PROFILE_DIR
     executable = executable.expanduser().resolve()
     profile = profile.expanduser().resolve()
@@ -199,7 +246,16 @@ def _clone_browser_profile(executable: Path, profile: Path):
         sys.exit(f"browser profile not found: {profile}")
     dst = BROWSER_PROFILE_DIR / "Default"
     if dst.exists():
-        shutil.rmtree(dst)
+        if not overwrite:
+            sys.exit(f"{dst} already holds the managed browser's own profile. Cloning again would replace every site signed in "
+                     "there directly (for example through browser_takeover) with the source browser's state.\n"
+                     "For one new site, open it with browser_open and hand the tab to the user with browser_takeover instead.\n"
+                     "To replace the whole profile anyway, add --overwrite (the current one is moved to backups/, not deleted).")
+        backup = _set_aside_profile("Default")
+        print(f"current profile moved to {backup}")
+        if dst.exists() or _profile_in_use():
+            sys.exit(f"a browser opened the managed profile while it was being replaced; your previous profile is safe in {backup}. "
+                     "Run `scoperailctl stop`, quit any browser still using the profile, then run this command again with --overwrite.")
     dst.mkdir(parents=True)
     copied = []
     for name in _PROFILE_FILES:
@@ -231,16 +287,17 @@ def cmd_browser(a):
             if not a.executable or not a.profile:
                 sys.exit("usage: scoperailctl browser clone-profile --executable <browser-binary> --profile <profile-dir>")
             executable, profile = Path(a.executable), Path(a.profile)
-        copied, dst = _clone_browser_profile(executable, profile)
+        copied, dst = _clone_browser_profile(executable, profile, overwrite=a.overwrite)
         print(f"cloned {copied} from {Path(profile).expanduser()} into {dst}; managed browser is windowed")
-        _kickstart_active()
+        _restart_service()
         time.sleep(2)
-        print("This is a copy, not a live share. Re-run the clone after browser-login changes.")
+        print("This is a copy, not a live share. Sign in to new sites in the managed browser itself (browser_takeover).")
     elif a.action == "reset":
-        shutil.rmtree(BROWSER_PROFILE_DIR, ignore_errors=True)
+        moved = _set_aside_profile("all")
         _write_cfg(browser_executable=None, browser_headless=True)
-        print("browser profile wiped; engine = headless Chrome/Chromium with an empty profile")
-        _kickstart_active()
+        print(f"browser profile moved to {moved}; engine = headless Chrome/Chromium with an empty profile" if moved
+              else "no browser profile to move; engine = headless Chrome/Chromium with an empty profile")
+        _restart_service()
 
 
 def cmd_workspace(a):
@@ -439,6 +496,7 @@ def main():
     pu = sp.add_parser("public-url", help="set OAuth/MCP public URL and restart"); pu.add_argument("url"); pu.add_argument("--no-restart", action="store_true")
     br = sp.add_parser("browser"); br.add_argument("action", choices=["clone-profile", "use-comet", "reset"])
     br.add_argument("--executable"); br.add_argument("--profile")
+    br.add_argument("--overwrite", action="store_true", help="replace an existing managed profile (moved to backups/, not deleted)")
     w = sp.add_parser("workspace"); w.add_argument("action", choices=["add", "list", "revoke", "profiles"]); w.add_argument("root_or_id", nargs="?")
     w.add_argument("--name"); w.add_argument("--profiles", default="sandboxed"); w.add_argument("--network", default=None); w.add_argument("--days", type=float, default=30)
     w.add_argument("--notes", default=""); w.add_argument("--add"); w.add_argument("--remove")
@@ -473,7 +531,7 @@ def main():
         if a.action in ("show", "cancel"): a.id = a.task
     if a.cmd == "grant" and a.action == "revoke":
         a.id = a.workspace_id
-    globals()[f"cmd_{a.cmd}"](a)
+    globals()[f"cmd_{a.cmd.replace('-', '_')}"](a)
 
 
 if __name__ == "__main__":

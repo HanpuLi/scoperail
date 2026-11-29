@@ -14,7 +14,7 @@ Python 3.12+ and `pipx` on macOS:
 
 ```sh
 brew install pipx  # skip if pipx is already installed
-pipx install "https://github.com/HanpuLi/scoperail/releases/download/v0.2.2/scoperail-0.2.2-py3-none-any.whl"
+pipx install "https://github.com/HanpuLi/scoperail/releases/download/v0.3.0/scoperail-0.3.0-py3-none-any.whl"
 SCOPERAIL_WORKSPACE_ROOT="$PWD" scoperail stdio
 ```
 
@@ -78,6 +78,8 @@ Screenshot, mouse and keyboard primitives remain available for apps with incompl
 ## Browser sessions
 
 The managed browser uses a ScopeRail-owned profile. A trusted-host workspace may also attach to an already-running Chromium-family browser only through an operator-configured loopback DevTools endpoint. Existing tabs are treated as external resources: detaching the bridge does not close them.
+
+The launchd service owns one managed browser that every local client shares through a broker. Coding agents that have their own shell can ask for a browser-only tool surface (`SCOPERAIL_TOOL_GROUPS=browser`). Sign-ins and CAPTCHAs are handed to the user's phone with `browser_takeover` rather than typed by the agent. See [docs/browser.md](docs/browser.md).
 
 ## Remote service
 

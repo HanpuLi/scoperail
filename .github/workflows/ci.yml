@@ -28,6 +28,10 @@ jobs:
           cache: pip
       - name: Install
         run: python -m pip install -e '.[dev]'
+      - name: Browsers for the browser, broker and takeover tests
+        run: |
+          python -m playwright install chromium
+          python -m patchright install chromium
       - name: Fatal lint checks
         run: ruff check --select E9,F63,F7,F82 bridge tests scripts
       - name: Compile
