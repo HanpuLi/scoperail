@@ -91,7 +91,21 @@ class RefreshReuse(unittest.TestCase):
         self.assertIsNotNone(asyncio.run(self.p.load_access_token(t2.access_token)))
         self.assertIsNotNone(asyncio.run(self.p.load_refresh_token(CLIENT, t2.refresh_token)))
 
-    def test_replay_after_grace_is_rejected_without_family_kill(self):
+    def test_replay_after_grace_revokes_family_by_default(self):
+        self.assertEqual(CFG.get("refresh_reuse_policy", "revoke_family"), "revoke_family")
+        t1 = self.p._issue("c-test", "user", [auth.SCOPE], self.p.resource_url, family="fam2d")
+        t2 = self._rotate(t1.refresh_token)
+        self.p._refresh_retry_cache.clear()
+        db.q("UPDATE tokens SET revoked_at=? WHERE token_hash=?",
+             time.time() - CFG["refresh_reuse_grace_seconds"] - 1, auth._h(t1.refresh_token))
+        self.assertIsNone(asyncio.run(self.p.load_refresh_token(CLIENT, t1.refresh_token)))
+        self.assertIsNone(asyncio.run(self.p.load_access_token(t2.access_token)))               # the whole family is gone
+        self.assertIsNone(asyncio.run(self.p.load_refresh_token(CLIENT, t2.refresh_token)))
+        row = db.one("SELECT summary FROM audit WHERE tool='oauth.refresh_reuse' AND summary LIKE '%family revoked%family=fam2d%'")
+        self.assertIsNotNone(row)
+
+    def test_replay_after_grace_is_rejected_without_family_kill_under_reject_policy(self):
+        self.p.cfg = {**self.p.cfg, "refresh_reuse_policy": "reject"}
         t1 = self.p._issue("c-test", "user", [auth.SCOPE], self.p.resource_url, family="fam2")
         t2 = self._rotate(t1.refresh_token)
         self.p._refresh_retry_cache.clear()  # simulate a stale/distributed client retry well after rotation

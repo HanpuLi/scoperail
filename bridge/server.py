@@ -206,7 +206,7 @@ def guarded(fn):
                            "status": env.get("status"), "error": env.get("error")}
                 db.audit("mcp.tool_result", json.dumps(receipt), subject=subject,
                          workspace_id=(env.get("provenance") or {}).get("workspace_id"), request_id=request_id)
-                _touch_last_interaction()   # LiP 工时信号(见函数注释)
+                _touch_last_interaction()   # optional local activity marker (see the function's docstring)
             return res
         finally:
             _REQUEST_ID.reset(token)

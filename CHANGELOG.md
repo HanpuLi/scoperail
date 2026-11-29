@@ -13,13 +13,17 @@ Shared managed browser, phone hand-off for sign-ins, and an opt-in browser-only 
   to sign in, scan a QR code or pass a CAPTCHA. Input goes straight to the tab, never through the client or the audit
   log. Popups are followed; desktop-only pages are shown at desktop width. The page is English by default
   (`takeover_language: "zh"` for Chinese). Setup is in docs/browser.md.
-- The managed browser is driven by patchright by default, so page scripts no longer see the CDP Runtime/Console
-  domains. `browser_driver: "playwright"` switches back.
+- The managed browser is driven by patchright by default (`browser_driver: "playwright"` switches back). Upgrade notes:
+  with patchright, `browser_console` no longer receives `console.*` messages (page errors and failed requests are still
+  collected); and on a Mac without Google Chrome patchright needs its own Chromium (`python -m patchright install
+  chromium`, which `scripts/install.sh` now runs). If it is missing, opening a page fails with `missing_dependency`;
+  ScopeRail does not silently switch to Playwright.
 - Tabs show their real window instead of Playwright's viewport emulation (real screen size and devicePixelRatio).
   Explicit sizes from `browser_set_viewport` and the takeover page go through a CDP override that can be undone;
   `browser_set_viewport` with width/height 0 drops it.
 - `browser_act` clicks, hovers, short typing and wheel scrolls move like a hand (curved cursor path, held button,
-  uneven key gaps), except on the user's own network. `browser_humanize: false` switches it off.
+  uneven key gaps), except on the user's own network. This makes each action slower; `browser_humanize: false` switches
+  it off. Use it only on sites whose terms allow automated use.
 - Screenshots are taken in CSS pixels.
 
 ### Signed-in profile safety
@@ -42,10 +46,12 @@ Shared managed browser, phone hand-off for sign-ins, and an opt-in browser-only 
 - A sub-agent run that times out just after ChatGPT finished its final turn is reconciled against the backend
   conversation once before being recorded as a failure. Job output readers now record whether each stream reached EOF,
   separately from the process exit status.
-- OAuth refresh rotation is serialized and a duplicate inside the idempotency window gets the same successor. **Security
-  trade-off:** a rotated refresh token replayed later (for example by a stale client worker) is rejected and audited but
-  no longer revokes the whole token family, because that cut live connections. `token_resource_aliases` accepts old
-  resource URLs during a migration. `/token` responses log their status and OAuth error fields (never request bodies,
+- OAuth refresh rotation is serialized and a duplicate inside the idempotency window gets the same successor. A
+  rotated token replayed within `refresh_reuse_grace_seconds` is rejected without touching the live family; a later
+  replay still revokes the whole family by default, as in 0.2.2. New `refresh_reuse_policy: "reject"` never revokes,
+  for clients whose stale workers replay old tokens long after rotation; its cost is that a thief who used a stolen
+  token first keeps that family until it expires (see SECURITY.md). `token_resource_aliases` accepts old resource URLs
+  during a migration. `/token` responses log their status and OAuth error fields (never request bodies,
   codes, verifiers or token values).
 - Forgejo credentials from the Git credential helper are sent as HTTP Basic auth (a Git password is not an API token).
 - Hyphenated `scoperailctl` subcommands (for example `public-url`) work again, and the launchd template uses

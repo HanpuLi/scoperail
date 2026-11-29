@@ -19,7 +19,10 @@ echo "== ScopeRail install =="
 "$DIR/.venv/bin/pip" install -q --upgrade pip
 "$DIR/.venv/bin/pip" install -q -r "$DIR/requirements.txt"
 if [ ! -d "/Applications/Google Chrome.app" ]; then
-  echo "Chrome not found; installing Playwright chromium into the ScopeRail venv"
+  # The default driver is patchright, which needs its own Chromium when Google Chrome is absent; Playwright's is kept
+  # for browser_driver "playwright".
+  echo "Chrome not found; installing patchright and Playwright chromium into the ScopeRail venv"
+  "$DIR/.venv/bin/python" -m patchright install chromium
   "$DIR/.venv/bin/python" -m playwright install chromium
 fi
 mkdir -p "$STATE"/{secrets,jobs,logs,backups,artifacts,browser-profile,toolpath,wshome}

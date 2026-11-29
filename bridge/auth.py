@@ -139,15 +139,24 @@ class BridgeAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Ref
                                         resource=resource, subject=r["subject"])
                 if cached and cached[0] <= now:
                     self._refresh_retry_cache.pop(token_hash, None)
-            # ChatGPT may retry an old rotated refresh token from a stale/distributed worker long after
-            # another worker has already advanced the family. The old token is still rejected, but it must not
-            # be allowed to revoke the current live successor family: doing so turns an already-useless stale
-            # credential into a denial-of-service primitive against the active connection.
+            # A rotated refresh token came back. Inside the grace window it is a lost response or a racing worker:
+            # reject it and leave the live family alone. Later it may be a stolen token, so by default (RFC 9700)
+            # the whole family is revoked and both the thief and the legitimate client have to sign in again.
+            # refresh_reuse_policy "reject" never revokes: for clients whose stale workers replay old tokens long
+            # after rotation (seen with ChatGPT connectors), where revocation would cut the live connection. The
+            # price is that a thief who used a stolen token first keeps that family until it expires.
             if r["family"] and r["revoked_at"]:
                 age = max(0.0, now - r["revoked_at"])
-                db.audit("oauth.refresh_reuse",
-                         f"rotated refresh token replayed; rejected without family revocation "
-                         f"family={r['family']} client={r['client_id']} age_s={age:.1f}")
+                policy = self.cfg.get("refresh_reuse_policy", "revoke_family")
+                if policy != "reject" and age >= self.cfg["refresh_reuse_grace_seconds"]:
+                    db.q("UPDATE tokens SET revoked=1, revoked_at=COALESCE(revoked_at, ?) WHERE family=?", now, r["family"])
+                    db.audit("oauth.refresh_reuse",
+                             f"rotated refresh token replayed; family revoked "
+                             f"family={r['family']} client={r['client_id']} age_s={age:.1f}")
+                else:
+                    db.audit("oauth.refresh_reuse",
+                             f"rotated refresh token replayed; rejected without family revocation "
+                             f"family={r['family']} client={r['client_id']} age_s={age:.1f} policy={policy}")
             return None
         return RefreshToken(token=refresh_token, client_id=r["client_id"], scopes=json.loads(r["scopes"]),
                             expires_at=int(r["expires_at"]) if r["expires_at"] else None, resource=resource, subject=r["subject"])

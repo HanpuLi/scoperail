@@ -23,14 +23,19 @@ short browser-first instructions that only name tools it can call, and `bridge_i
 ## Driver, window size and input
 
 - **Driver.** `browser_driver` defaults to `patchright`, a Playwright build that does not enable the CDP Runtime and
-  Console domains page scripts can detect. `"playwright"` switches back.
+  Console domains page scripts can detect. `"playwright"` switches back. Two consequences: `browser_console` gets page
+  errors and failed requests but not `console.*` messages; and without Google Chrome installed, patchright needs its own
+  Chromium (`python -m patchright install chromium`). If neither is available, opening a page fails with
+  `missing_dependency` rather than falling back to Playwright.
 - **Window size.** Tabs show their real window instead of Playwright's viewport emulation, so the page sees the real
   screen size and devicePixelRatio. `browser_set_viewport` applies an explicit size through a CDP override that can be
   undone; width/height 0 drops it.
 - **Input.** With `browser_humanize` on, `browser_act` clicks, hovers, short typing and wheel scrolls move like a hand:
   a curved cursor path, a held button, uneven key gaps. Long or rich text is still filled directly, and pages on the
   user's own network (loopback, private LAN ranges, `.local`/`.lan`/`.home.arpa`, Tailscale addresses and `.ts.net`
-  names) always get plain Playwright input. `browser_humanize: false` turns it off everywhere.
+  names) always get plain Playwright input. Each humanized action takes longer than a plain one.
+  `browser_humanize: false` turns it off everywhere. Using an agent on a third-party site is subject to that site's
+  terms; this setting does not change what you are allowed to do there.
 
 ## Handing a tab to the user's phone
 
