@@ -134,7 +134,8 @@ class CloneProfileTest(unittest.TestCase):
         self.assertEqual(r["backup_cookies"], "signed-in-directly")
         self.assertEqual(r["backup_local_state"], "own-local-state")
         self.assertTrue(r["refused_in_use"])
-        self.assertIn("scoperailctl stop", r["in_use_msg"])
+        # Which advice depends on whether a ScopeRail service runs on this machine (none does on a CI runner).
+        self.assertRegex(r["in_use_msg"], r"scoperailctl stop|Quit that browser")
         self.assertTrue(r["still_there_while_in_use"])
         self.assertTrue(r["reset_moved_has_default"])
         self.assertTrue(r["profile_gone_after_reset"])

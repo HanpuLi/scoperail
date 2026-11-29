@@ -17,6 +17,20 @@ import weakref
 _own: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()   # page -> {"cdp": CDPSession, "size": {"width", "height"}}
 
 
+async def _settle(page, done, tries: int = 30) -> None:
+    """Newer Chromium (159) applies a metrics override, or its removal, a frame or more after the CDP call returns.
+    Wait (bounded, about 1.5 s) until the page shows it, so a caller never reads the old size."""
+    import asyncio
+    for _ in range(tries):
+        try:
+            w, h = await page.evaluate("() => [innerWidth, innerHeight]")
+        except Exception:   # navigating or closed: nothing to wait for
+            return
+        if done(int(w), int(h)):
+            return
+        await asyncio.sleep(0.05)
+
+
 def size(page) -> dict | None:
     """The emulated size of the tab, or None when it shows its real window."""
     own = _own.get(page)
@@ -46,6 +60,7 @@ async def set_size(page, width: int, height: int) -> None:
     # deviceScaleFactor 0 keeps the display's own DPR; screen* left out keeps the real screen.
     await own["cdp"].send("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 0, "mobile": False})
     own["size"] = {"width": width, "height": height}
+    await _settle(page, lambda w, h: (w, h) == (width, height))
 
 
 async def clear(page) -> bool:
@@ -57,7 +72,9 @@ async def clear(page) -> bool:
         await own["cdp"].send("Emulation.clearDeviceMetricsOverride")
         await own["cdp"].detach()
     except Exception:   # page already closed: the override went with it
-        pass
+        return True
+    if own["size"]:
+        await _settle(page, lambda w, h: (w, h) != (own["size"]["width"], own["size"]["height"]))
     return True
 
 
