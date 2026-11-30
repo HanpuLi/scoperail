@@ -2,6 +2,34 @@
 
 All notable public changes are recorded here. The project follows Semantic Versioning once a public release exists.
 
+## [0.4.0] - 2026-11-30
+
+The managed browser's window can stay out of the user's way, and a client started over ssh no longer opens the browser
+profile itself.
+
+### Browser window
+- `browser_window_mode: "minimized"` keeps the managed browser's window in the Dock and opens new tabs in the background
+  (Target.createTarget with `background: true`), so `browser_open` no longer de-minimises the window or takes keyboard
+  focus; after a launch, focus is handed back to the app that had it. Minimised tabs keep painting, so screenshots,
+  clicks and the takeover page work. Chromium will not park a window fully off-screen (it keeps 40 px visible), hence
+  the Dock. The default, `"normal"`, behaves as before.
+- `browser_window_size: [width, height]` fixes the window size in screen points (600 to 8000 per side; other values are
+  ignored so the browser still starts).
+- `browser_keep_alive: true` keeps the browser running when no session has a tab open, so session cookies survive
+  between sessions (closing the browser normally drops them at the next start).
+- The broker socket serves `window_state`, `window_settings`, `window_show` and `window_hide` to local clients, so a
+  settings UI can apply these at run time without a restart. No MCP tool exposes them. The browser engine report
+  (`bridge_info`, `browser_pages`) includes the window mode, size and keep-alive setting.
+
+### Signed-in profile safety
+- A client process started over ssh (`SSH_CONNECTION` set) whose broker is unavailable gets `offline` instead of opening
+  the browser profile itself: over ssh it has no Keychain access, and its browser would die with the connection. The
+  error says the service has to be started on the machine that runs it. `browser_service_only: true` makes every client
+  service-only; `false` allows the local fallback over ssh too. A configured `browser_executable` stays service-only
+  regardless.
+- The `offline` error also names `launchctl kickstart gui/$(id -u)/io.github.hanpuli.scoperail` for machines where
+  `scoperailctl` is not installed.
+
 ## [0.3.0] - 2026-11-29
 
 Shared managed browser, phone hand-off for sign-ins, and an opt-in browser-only surface for coding agents.

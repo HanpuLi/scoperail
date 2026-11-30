@@ -14,11 +14,11 @@ Python 3.12+ and `pipx` on macOS:
 
 ```sh
 brew install pipx  # skip if pipx is already installed
-pipx install "https://github.com/HanpuLi/scoperail/releases/download/v0.3.0/scoperail-0.3.0-py3-none-any.whl"
+pipx install "https://github.com/HanpuLi/scoperail/releases/download/v0.4.0/scoperail-0.4.0-py3-none-any.whl"
 SCOPERAIL_WORKSPACE_ROOT="$PWD" scoperail stdio
 ```
 
-The tagged GitHub wheel is the current working install path and is tested with `pipx`. PyPI Trusted Publishing is prepared but the first PyPI upload still requires the maintainer's one-time PyPI login; after that, `pipx install scoperail` is equivalent.
+The tagged GitHub wheel is tested with `pipx`; the same release is on PyPI, so `pipx install scoperail` is equivalent.
 
 Or register once, then start stdio:
 

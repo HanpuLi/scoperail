@@ -107,6 +107,7 @@ def _state(cfg: dict) -> dict:
     (state / "config.json").write_text(json.dumps(cfg))
     env = os.environ.copy()
     env["CLB_STATE_DIR"] = env["SCOPERAIL_STATE_DIR"] = str(state)   # SCOPERAIL_ wins if another test set it
+    env.pop("SSH_CONNECTION", None)                                    # the suite itself may run over ssh
     return env
 
 
@@ -165,6 +166,23 @@ class ClientFallbackTest(unittest.TestCase):
         self.assertEqual(r["error"]["code"], "offline")
         self.assertIn("scoperailctl start", r["error"]["message"])
         self.assertIn("yourself", r["error"]["message"])             # the agent starts it; the user does not use the command line
+
+    def test_session_over_ssh_never_opens_the_profile(self):
+        env = _state({"browser_executable": None})
+        env["SSH_CONNECTION"] = "100.64.0.1 50000 100.64.0.2 22"
+        r = _run(_CLIENT, env)
+        self.assertEqual(r["calls"], [])
+        self.assertEqual(r["error"]["code"], "offline")
+        self.assertIn("over ssh", r["error"]["message"])
+        env = _state({"browser_executable": None, "browser_service_only": False})   # explicit opt-out
+        env["SSH_CONNECTION"] = "100.64.0.1 50000 100.64.0.2 22"
+        self.assertEqual(_run(_CLIENT, env)["calls"], ["chrome", None])
+
+    def test_service_only_flag(self):
+        r = _run(_CLIENT, _state({"browser_executable": None, "browser_service_only": True}))
+        self.assertEqual((r["calls"], r["error"]["code"]), ([], "offline"))
+        r = _run(_CLIENT, _state({"browser_executable": "/Applications/Comet.app/Contents/MacOS/Comet", "browser_service_only": False}))
+        self.assertEqual(r["calls"], [])                                     # a cloned profile stays service-only regardless
 
     def test_empty_profile_still_falls_back_locally(self):
         r = _run(_CLIENT, _state({"browser_executable": None}))

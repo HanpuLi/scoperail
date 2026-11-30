@@ -2,7 +2,7 @@
 
 ScopeRail is macOS-first. Roadmap items are product needs and distribution work, not promises and not contributor-count targets.
 
-Current public baseline: **v0.3.0**.
+Current public baseline: **v0.4.0**.
 
 ## Near term
 

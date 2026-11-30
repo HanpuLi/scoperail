@@ -26,7 +26,8 @@ STREAM_LIMIT = 128 * 1024 * 1024  # screenshots come back as base64
 CALL_TIMEOUT_SECONDS = 300
 REAP_INTERVAL_SECONDS = 60
 ALLOWED = frozenset({"open_page", "navigate", "snapshot", "act", "evaluate", "screenshot", "console", "set_viewport", "close", "pages_info",
-                     "takeover_start", "takeover_status", "takeover_cdp_open"})
+                     "takeover_start", "takeover_status", "takeover_cdp_open",
+                     "window_state", "window_settings", "window_show", "window_hide"})   # the window ones: local clients only, no MCP tool
 log = logging.getLogger("scoperail.browser_broker")
 
 

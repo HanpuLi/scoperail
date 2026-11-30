@@ -61,12 +61,21 @@ DEFAULTS = {
     # Operators may explicitly point this at a compatible browser executable/profile clone.
     "browser_executable": None,
     "browser_headless": True,
+    # May a client process (the stdio entry point) open the browser profile itself when the browser service is not
+    # running? None = yes, unless it was started over ssh (its browser would die with the connection); true = never;
+    # false = yes, over ssh too. A configured browser_executable is opened only by the service regardless.
+    "browser_service_only": None,
     # How the managed browser is driven (see browser.py): "patchright" (Playwright with the CDP Runtime/Console leaks
     # closed; falls back to playwright if not installed) or "playwright". Real window size instead of Playwright's
     # viewport emulation, and hand-like pointer/keyboard input, are on unless switched off here.
     "browser_driver": "patchright",
     "browser_real_viewport": True,
     "browser_humanize": True,
+    # The window (see window.py): "normal" or "minimized" (kept in the Dock, tabs open in the background, nobody loses
+    # keyboard focus); [width, height] or None; keep the browser running between sessions.
+    "browser_window_mode": "normal",
+    "browser_window_size": None,
+    "browser_keep_alive": False,
     # Optional executable supervised as a child of the bridge process.  This is deliberately
     # unset in source; machine-specific activity integrations belong in local 0600 config.
     "activity_sidecar": None,

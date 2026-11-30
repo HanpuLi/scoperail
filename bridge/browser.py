@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio, base64, contextvars, functools, ipaddress, os, subprocess, time, urllib.parse, uuid
 from collections import deque
 from pathlib import Path
-from . import browser_broker, humanize, viewport
+from . import browser_broker, humanize, viewport, window
 from .config import BROWSER_PROFILE_DIR, ARTIFACTS_DIR, load_config
 from .policy import BridgeError, host_is_private, dev_port_allowed, workspace_get
 
@@ -34,6 +34,20 @@ MAX_PAGES_PER_OWNER = 8
 MAX_PAGES_TOTAL = 32
 
 
+def _over_ssh() -> bool:
+    return bool(os.environ.get("SSH_CONNECTION"))
+
+
+def _service_only() -> bool:
+    """May this client process open the browser profile itself when the broker is down? Never for a configured (cloned,
+    signed-in) executable; never for a process started over ssh unless browser_service_only is explicitly false; always
+    no when browser_service_only is true."""
+    if CFG.get("browser_executable"):
+        return True
+    flag = CFG.get("browser_service_only")
+    return bool(flag) if flag is not None else _over_ssh()
+
+
 def _brokered(fn):
     """First positional argument is a page_id unless the call opens something new."""
     name = fn.__name__
@@ -48,13 +62,15 @@ def _brokered(fn):
         try:
             return await browser_broker.call(name, list(args), kwargs)
         except browser_broker.BrokerUnavailable as e:
-            if name == "open_page" and CFG.get("browser_executable"):
-                # The configured profile is the user's cloned, signed-in one. Only the service may open it: a second process
-                # opening it (an ssh session without Keychain access, a stdio bridge racing a restart) has dropped its
-                # cookies before (2026-11-04), and leaves the service unable to get the profile back.
-                raise BridgeError("offline", f"the ScopeRail browser service is not running ({e}), and the signed-in browser profile "
-                                  "is opened only by the service. Start it yourself from your own shell on this Mac with "
-                                  "`scoperailctl start` (it only starts the service), then retry and tell the user what you did.")
+            if name == "open_page" and _service_only():
+                # Only the service may open the profile. A second process opening it (an ssh session without Keychain
+                # access, a stdio bridge racing a restart) has dropped a cloned profile's cookies before (2026-11-04),
+                # leaves the service unable to get the profile back, and over ssh its browser dies with the connection.
+                where = "on that Mac (over ssh: you are connected from another machine)" if _over_ssh() else "on this Mac"
+                raise BridgeError("offline", f"the ScopeRail browser service is not running ({e}), and its browser profile "
+                                  f"is opened only by the service. Start it yourself from your own shell {where} with "
+                                  "`scoperailctl start` (it only starts the service; where scoperailctl is not installed, "
+                                  "`launchctl kickstart gui/$(id -u)/io.github.hanpuli.scoperail`), then retry and tell the user what you did.")
             if name in ("open_page", "pages_info"):
                 return await fn(*args, **kwargs)
             raise BridgeError("offline", f"browser service is not running, and page {target} was opened through it: {e}")
@@ -154,6 +170,7 @@ async def _ensure() -> None:
                 # nothing in detectability; it keeps them off as before. Same for Comet's built-in Dark Reader, which
                 # would restyle every page and leave darkreader nodes in the DOM.
                 kw["args"] += ["--disable-extensions", "--disable-component-extensions-with-background-pages"]
+            kw["args"] += window.launch_args(CFG)   # browser_window_size, if set
             if _real_viewport():
                 kw["no_viewport"] = True
             else:
@@ -177,6 +194,25 @@ async def _ensure() -> None:
         raise BridgeError("missing_dependency", f"no browser engine available: {last}")
     _ctx.on("close", _context_closed)
     await _ctx.route("**/*", _route)
+    await _after_launch()
+
+
+async def _after_launch() -> None:
+    """Give the first window the chosen size and, in the minimised mode, put it in the Dock and hand keyboard focus back
+    (launching activates the browser). Best effort: a window that cannot be arranged must not stop the browser."""
+    if CFG.get("browser_headless", True):
+        return
+    try:
+        s = window.size(CFG)
+        if s:
+            await window.resize(_ctx, *s)
+        if window.background(CFG):
+            if not s and _ctx.pages:   # tabs will not grow a minimised window, so give it the default size first
+                await viewport.fit_window(_ctx.pages[0], *DEFAULT_SIZE)
+            await window.minimize(_ctx)
+            await asyncio.to_thread(window.give_focus_back, _profile_holder())
+    except Exception:
+        pass
 
 
 def _context_closed(ctx) -> None:
@@ -392,7 +428,14 @@ async def open_page(workspace_id: str, url: str, width: int = 1280, height: int 
         owner = _caller.get()
         if sum(e.get("owner") == owner for e in _pages.values()) >= MAX_PAGES_PER_OWNER or len(_pages) >= MAX_PAGES_TOTAL:
             raise BridgeError("rate_limited", "too many open pages; close some with browser_close")
-        page = await _ctx.new_page()
+        page = None
+        if window.background(CFG):   # behind the current tab: the window stays where it is and nobody loses focus
+            try:
+                page = await window.new_background_page(_ctx)
+            except Exception:
+                page = None
+        if page is None:
+            page = await _ctx.new_page()
         pid = "page_" + uuid.uuid4().hex[:8]
         entry = {"page": page, "workspace_id": workspace_id, "console": deque(maxlen=500), "failed": deque(maxlen=200), "opened": time.time(), "owner": owner,
                  "human": {}}
@@ -403,9 +446,9 @@ async def open_page(workspace_id: str, url: str, width: int = 1280, height: int 
         page.on("response", lambda r: entry["failed"].append({"url": r.url[:300], "reason": f"http_{r.status}", "ts": time.time()}) if r.status >= 400 else None)
     if not _real_viewport() or (width, height) != DEFAULT_SIZE:
         await viewport.set_size(page, width, height)
-    else:   # the profile restores whatever window size it last had (seen: 495 px wide); give it a desktop-sized real window
-        try:
-            await viewport.fit_window(page, width, height)
+    elif not window.size(CFG):   # the profile restores whatever window size it last had (seen: 495 px wide); give it a desktop-sized real window
+        try:   # a minimised window is left alone in the minimised mode: growing it would pop it up on the user's screen
+            await viewport.fit_window(page, width, height, restore=not window.background(CFG))
         except Exception:
             pass
     await page.emulate_media(color_scheme=color_scheme)
@@ -640,6 +683,8 @@ async def _close_local(page_id: str | None, protected: set[str]) -> dict:
                 "protected": sorted(protected & set(_pages)), "browser_stopped": False}
     if _pages:   # other sessions still have tabs open
         return {"closed": ids, "detached_external": detached_external, "browser_stopped": False}
+    if _ctx and window.keep_alive(CFG):   # kept running so session cookies (some sites' sign-in) survive between sessions
+        return {"closed": ids, "detached_external": detached_external, "browser_stopped": False, "kept_alive": True}
     # Do not call Browser.close() on CDP connections: that can close the user's
     # real browser, not merely our transport.  Stopping Playwright drops the
     # client connection while leaving external browser processes/tabs untouched.
@@ -670,7 +715,7 @@ async def reap_dead_owners() -> list[str]:
                 pass
         except PermissionError:
             pass
-    if reaped and not _pages and _ctx:
+    if reaped and not _pages and _ctx and not window.keep_alive(CFG):
         await _ctx.close()
         _ctx = None
     return reaped
@@ -684,6 +729,73 @@ async def pages_info() -> dict:
 
 # Sub-agents drive the Page object directly, so they cannot go through the broker.
 open_page_local = open_page.__wrapped__
+
+
+# --- The window, for local clients of the broker -----------------------------------------------------------------------
+# Reached only through the broker socket (a local client speaks its line protocol directly); no MCP tool exposes these.
+
+def _headed() -> bool:
+    return _ctx is not None and not CFG.get("browser_headless", True)
+
+
+async def window_state() -> dict:
+    """The window settings and what is open. Never starts the browser."""
+    wins = []
+    if _headed():
+        try:
+            wins = await window.windows(_ctx)
+        except Exception:
+            wins = []
+    return {"running": _ctx is not None, "headless": bool(CFG.get("browser_headless", True)),
+            "mode": window.mode(CFG), "size": list(window.size(CFG) or []) or None, "keep_alive": window.keep_alive(CFG),
+            "windows": wins, "pages": len(_pages), "own_pages": list_pages(), "pid": _profile_holder() if _ctx is not None else None}
+
+
+async def window_settings(mode: str | None = None, size: list | None = None, keep_alive: bool | None = None) -> dict:
+    """Apply window settings at run time (e.g. after a local client has written them to config.json), without a
+    restart. size [] clears it."""
+    if mode is not None and mode not in window.MODES:
+        raise BridgeError("invalid_argument", f"window mode must be one of {window.MODES}")
+    parsed = None
+    if size is not None and list(size) not in ([], [0, 0]):
+        parsed = window.parse_size(size)
+        if not parsed:
+            raise BridgeError("invalid_argument", f"window size must be [width, height] between {window.MIN_SIZE} and {window.MAX_SIZE}")
+    if mode is not None:
+        CFG["browser_window_mode"] = mode
+    if size is not None:
+        CFG["browser_window_size"] = list(parsed) if parsed else None
+    if keep_alive is not None:
+        CFG["browser_keep_alive"] = bool(keep_alive)
+    if _headed():
+        if parsed:
+            await window.resize(_ctx, *parsed)
+        if mode == "minimized":
+            await window.minimize(_ctx)
+            await asyncio.to_thread(window.give_focus_back, _profile_holder())
+        elif mode == "normal":
+            await window.restore(_ctx)
+    return await window_state()
+
+
+async def window_show(page_id: str | None = None) -> dict:
+    """Bring the browser to the front for the user, e.g. to sign in on this Mac. page_id: one of the caller's tabs."""
+    if not _headed():
+        raise BridgeError("offline", "the browser is not running in a window")
+    await window.restore(_ctx)
+    page = _entry(page_id)["page"] if page_id else (_ctx.pages[-1] if _ctx.pages else None)
+    if page is not None:
+        await page.bring_to_front()
+    await asyncio.to_thread(window.bring_forward, _profile_holder())
+    return await window_state()
+
+
+async def window_hide() -> dict:
+    """Minimise every window and hand keyboard focus back to the app the user was in."""
+    if _headed():
+        await window.minimize(_ctx)
+        await asyncio.to_thread(window.give_focus_back, _profile_holder())
+    return await window_state()
 
 
 def list_pages() -> list[dict]:
@@ -701,4 +813,5 @@ def engine() -> dict:
     return {"configured": exe or "chrome/chromium (bundled)", "headless": bool(CFG.get("browser_headless", True)),
             "running": _engine["channel"] is not None, "profile": "cloned-comet" if exe and "Comet" in exe else "empty",
             "driver": _engine["driver"] or (CFG.get("browser_driver") or "patchright"),
-            "real_viewport": _real_viewport(), "humanize": _humanize()}
+            "real_viewport": _real_viewport(), "humanize": _humanize(),
+            "window": window.mode(CFG), "window_size": window.size(CFG), "keep_alive": window.keep_alive(CFG)}

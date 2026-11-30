@@ -78,13 +78,16 @@ async def clear(page) -> bool:
     return True
 
 
-async def fit_window(page, width: int, height: int) -> dict | None:
+async def fit_window(page, width: int, height: int, restore: bool = True) -> dict | None:
     """Grow the tab's real OS window so its content area is about width x height (never past the screen). Unlike
     emulation it stays a real window: screen, outer size and DPR remain true. A window that is already big enough is
-    left as it is. Returns the new outer size, or None when nothing changed."""
+    left as it is. Returns the new outer size, or None when nothing changed. restore=False leaves a minimised or
+    maximised window alone (resizing needs it back to normal, which would pop it up on the user's screen)."""
     cdp = await page.context.new_cdp_session(page)
     try:
         win = await cdp.send("Browser.getWindowForTarget")
+        if not restore and (win.get("bounds") or {}).get("windowState", "normal") != "normal":
+            return None
         sw, sh, dw, dh, iw, ih = await page.evaluate(
             "() => [screen.availWidth, screen.availHeight, outerWidth - innerWidth, outerHeight - innerHeight, innerWidth, innerHeight]")
         if iw >= min(width, sw - dw) - 8 and ih >= min(height, sh - dh) - 8:
