@@ -1,7 +1,7 @@
 {
-  "source_head": "95b45d8cf0e168f5c5aa724d5138319e799684dc",
+  "source_head": "64acad1cd08ce37de4156d8538d88b785ed3d226",
   "source_dirty": false,
-  "previous_export_source": "35ee2bd",
-  "method": "export(35ee2bd) -> export(source_head) delta, three-way merged onto the public tree; operator-only routes removed",
+  "previous_export_source": "95b45d8",
+  "method": "selected source commits (2188926, 3edc084, 8d53f2a) three-way merged onto the public tree; menu bar app, sync tooling and operator-only notes left out",
   "history_policy": "fresh-public-history; operational history intentionally excluded"
 }

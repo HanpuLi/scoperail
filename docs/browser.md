@@ -37,6 +37,22 @@ short browser-first instructions that only name tools it can call, and `bridge_i
   `browser_humanize: false` turns it off everywhere. Using an agent on a third-party site is subject to that site's
   terms; this setting does not change what you are allowed to do there.
 
+## Keeping the window out of the way
+
+These apply to a headed browser (`browser_headless: false`); all are optional `config.json` keys.
+
+- `browser_window_mode` is `"normal"` (default: new tabs come to the front) or `"minimized"`. Minimized keeps the window
+  in the Dock, opens new tabs behind the current one and hands keyboard focus back after a launch, so `browser_open`
+  never takes focus from what the user is typing in. Minimised tabs keep painting: screenshots, clicks and the takeover
+  page work. Chromium does not allow a window fully off-screen, which is why the Dock is used.
+- `browser_window_size: [width, height]` fixes the window size in screen points (600 to 8000 per side). Unset, a tab's
+  content area is grown to at least 1280x900 as before.
+- `browser_keep_alive: true` keeps the browser running when no session has a tab open. Closing it normally makes the
+  next start drop session cookies, which is where some sites keep their sign-in.
+
+A local client can change these at run time through the broker socket (`window_settings`; `window_state`,
+`window_show` and `window_hide` read the state, bring the window forward or minimise it). No MCP tool exposes them.
+
 ## Handing a tab to the user's phone
 
 Sign-in walls, QR-code logins and CAPTCHAs are for the user, not the agent. `browser_takeover(page_id)` returns a one-time
@@ -68,3 +84,7 @@ live only there. To protect those sign-ins:
 - With `browser_executable` configured, only that browser is launched; ScopeRail does not fall back to another engine
   with the same profile, and a stdio client whose broker is unavailable gets `offline` instead of opening the profile
   itself. Start the service (`scoperailctl start`) and retry.
+- A stdio client started over ssh (`SSH_CONNECTION` set) is treated the same way even with the default empty profile:
+  it has no Keychain access there and its browser would die with the connection, so it gets `offline` and the service
+  has to be started on the machine that runs it. `browser_service_only: true` makes every client service-only;
+  `false` allows the local fallback over ssh too.

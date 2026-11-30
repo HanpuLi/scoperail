@@ -5,12 +5,12 @@
 Requirements: macOS, Python 3.12+ and pipx.
 
     brew install pipx  # skip if pipx is already installed
-    pipx install "https://github.com/HanpuLi/scoperail/releases/download/v0.3.0/scoperail-0.3.0-py3-none-any.whl"
+    pipx install "https://github.com/HanpuLi/scoperail/releases/download/v0.4.0/scoperail-0.4.0-py3-none-any.whl"
     scoperail --version
     scoperail init "$PWD"
     scoperail stdio
 
-The tagged GitHub wheel is the current install source until the first PyPI Trusted Publishing upload is completed. After PyPI publication, `pipx install scoperail` installs the same application.
+The tagged GitHub wheel and PyPI carry the same release files; `pipx install scoperail` installs the same application.
 
 For an MCP client that launches the package itself, configure SCOPERAIL_WORKSPACE_ROOT and invoke scoperail-stdio. MCP Registry metadata uses the same stdio entry point once published.
 
