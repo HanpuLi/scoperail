@@ -6,12 +6,12 @@ Current public baseline: **v0.4.0**.
 
 ## Near term
 
-- Complete the first **PyPI Trusted Publishing** release using the existing GitHub OIDC workflow, then publish the matching MCP Registry entry only after the referenced PyPI package exists.
-- Verify the post-PyPI install path (`pipx install scoperail`) against the exact release version and keep GitHub release bytes / `SHA256SUMS` immutable.
+- **PyPI Trusted Publishing** is live: v0.3.0 and v0.4.0 were published from the GitHub OIDC workflow on tag push. The matching MCP Registry entry is still unpublished; add it only when it can point at an existing PyPI version.
+- Keep the PyPI install path (`pipx install scoperail`) verified against each release, and keep GitHub release bytes / `SHA256SUMS` identical to what PyPI serves.
 - Continue hardening workspace confinement, optimistic-concurrency writes, browser destination policy, CDP reconnect behaviour and semantic-UI stale-reference handling with regression tests.
 - Keep release/supply-chain controls explicit: commit-pinned Actions, gitleaks, CodeQL, package clean-install verification and append-only release artifacts.
 - Improve contributor-facing diagnostics for workspace policy, permissions and environment setup without weakening fail-closed defaults.
-- Collect **real adoption evidence** only after public package/registry distribution exists. Do not create artificial dependents, downloads, PRs or contributors.
+- Collect **real adoption evidence** only from actual use of the published package. Do not create artificial dependents, downloads, PRs or contributors.
 
 ## Medium term
 
